@@ -212,28 +212,19 @@ def _apply_coverage_invariant(
     batch_findings: list[Finding],
     spec_name: str,
 ) -> list[Finding]:
-    """Ensure exactly one Finding per extracted requirement in order."""
+    """Ensure exactly one Finding per extracted requirement in order (strict ID match)."""
     by_id: dict[str, Finding] = {}
-    unmatched: list[Finding] = []
     req_ids = {r["req_id"] for r in requirements}
     for f in batch_findings:
         if f.id in req_ids and f.id not in by_id:
             by_id[f.id] = f
-        elif f.id not in req_ids:
-            unmatched.append(f)
 
-    ordered: list[Finding] = []
-    unmatched_iter = iter(unmatched)
-    for req in requirements:
-        if req["req_id"] in by_id:
-            ordered.append(by_id[req["req_id"]])
-        else:
-            fallback = next(unmatched_iter, None)
-            if fallback is not None:
-                ordered.append(fallback.model_copy(update={"id": req["req_id"]}))
-            else:
-                ordered.append(_not_evaluated_finding(req, spec_name))
-    return ordered
+    return [
+        by_id[req["req_id"]]
+        if req["req_id"] in by_id
+        else _not_evaluated_finding(req, spec_name)
+        for req in requirements
+    ]
 
 
 def run_compliance_check(
@@ -318,6 +309,7 @@ def run_compliance_check(
         specialist=result.specialist,
         metrics=result.metrics,
         review_status=result.review_status,
+        error=error_message,
     )
     return result
 

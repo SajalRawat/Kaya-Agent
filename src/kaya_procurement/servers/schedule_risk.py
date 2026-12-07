@@ -21,15 +21,16 @@ from kaya_procurement.servers._common import (
     ChatClient,
     build_metrics,
     call_groq_json,
+    format_bid_blocks,
     format_prior_result,
     has_ungrounded_numbers,
     is_vendor_grounded,
-    load_document,
+    load_spec_and_bids,
     parse_findings_list,
     parse_json_object,
 )
 
-DEFAULT_MODEL_NAME = "llama-3.3-70b-versatile"
+DEFAULT_MODEL_NAME = "qwen/qwen3.8-27b"
 VALID_STATUSES: tuple[str, ...] = ("high_risk", "medium_risk", "low_risk", "unclear")
 
 
@@ -101,10 +102,7 @@ def _build_messages(
         "- Use \"unclear\" with confidence < 0.75 if lead time is TBD or conditional."
     )
 
-    bid_blocks = "\n\n".join(
-        f"Vendor Bid Document ({name}):\n---\n{content}\n---"
-        for name, content in bids_indexed
-    )
+    bid_blocks = format_bid_blocks(bids_indexed)
     leveling_block = (
         f"\n\nPrior Bid Leveling Context:\n---\n{bid_leveling_summary}\n---"
         if bid_leveling_summary
@@ -148,15 +146,19 @@ def _parse_response(
 
     combined_corpus = "\n".join(doc_texts.values())
     grounding_failed = False
+    sch_extra = {str(target_on_site_weeks)}
     for item in critical_items:
         if not is_vendor_grounded(item.vendor, combined_corpus):
             grounding_failed = True
         if item.lead_time_weeks is not None and has_ungrounded_numbers(
             str(item.lead_time_weeks),
             combined_corpus,
-            extra_allowed={str(target_on_site_weeks)},
+            extra_allowed=sch_extra,
         ):
             grounding_failed = True
+        for free_text in (item.item, item.mitigation):
+            if has_ungrounded_numbers(free_text, combined_corpus, extra_allowed=sch_extra):
+                grounding_failed = True
 
     return overall_risk, critical_items, findings, grounding_failed
 
@@ -184,22 +186,9 @@ def run_schedule_risk(
 
     with run_logger.track(model_name, provider=PROVIDER_NAME) as state:
         try:
-            spec_file = Path(spec_path)
-            if not spec_file.is_file():
-                raise FileNotFoundError(f"Specification file not found: {spec_path}")
-            if not bid_paths:
-                raise ValueError("At least one bid_path is required.")
-
-            spec_raw, spec_indexed = load_document(spec_file)
-            doc_texts: dict[str, str] = {spec_file.name: spec_raw}
-            bids_indexed: list[tuple[str, str]] = []
-            for bp in bid_paths:
-                bid_file = Path(bp)
-                if not bid_file.is_file():
-                    raise FileNotFoundError(f"Bid file not found: {bp}")
-                bid_raw, bid_indexed = load_document(bid_file)
-                doc_texts[bid_file.name] = bid_raw
-                bids_indexed.append((bid_file.name, bid_indexed))
+            spec_file, spec_indexed, bids_indexed, doc_texts = load_spec_and_bids(
+                spec_path, bid_paths
+            )
 
             prior_context = bid_leveling_summary or format_prior_result(bid_leveling_result)
             messages = _build_messages(
@@ -243,6 +232,7 @@ def run_schedule_risk(
         specialist=result.specialist,
         metrics=result.metrics,
         review_status=result.review_status,
+        error=error_message,
     )
     return result
 

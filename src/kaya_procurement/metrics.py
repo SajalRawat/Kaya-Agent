@@ -16,6 +16,7 @@ GROQ_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "openai/gpt-oss-20b": (0.075, 0.30),
     "openai/gpt-oss-120b": (0.15, 0.60),
+    "qwen/qwen3.8-27b": (0.20, 0.60),
     "gemini-2.5-flash": (0.15, 0.60),
     "gemini-2.0-flash": (0.10, 0.40),
 }
@@ -36,15 +37,24 @@ class RunLogger:
     def __init__(self, log_path: Path | str = Path("logs/runs.jsonl")) -> None:
         self.log_path = Path(log_path)
 
-    def log(self, specialist: str, metrics: RunMetrics, review_status: str) -> None:
+    def log(
+        self,
+        specialist: str,
+        metrics: RunMetrics,
+        review_status: str,
+        *,
+        error: str | None = None,
+    ) -> None:
         """Write a single run record to disk."""
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        record = {
+        record: dict[str, object] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "specialist": specialist,
             "review_status": review_status,
             **metrics.model_dump(),
         }
+        if error:
+            record["error"] = error
         with self.log_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
 

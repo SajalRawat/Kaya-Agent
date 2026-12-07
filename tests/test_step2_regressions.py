@@ -266,3 +266,132 @@ def test_gemini_fallback_and_retry_after_parsing(monkeypatch: pytest.MonkeyPatch
     assert state["input_tokens"] == 50
     assert state["output_tokens"] == 12
     assert captured_gemini[0]["json"]["generationConfig"]["temperature"] == 0.0
+
+
+def test_bid_leveling_verifies_quotes_and_free_text_fields(tmp_path: Path) -> None:
+    """Fake adder quotes or invented numbers in notes/rationale force needs_human_review."""
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec\n- VFD\n", encoding="utf-8")
+    bid_a = tmp_path / "bid_a.md"
+    bid_a.write_text("# Vendor A\n- Base Bid Price: $315,000 USD\n- VFD excluded (+$38,000)\n", encoding="utf-8")
+    logger = RunLogger(log_path=tmp_path / "runs.jsonl")
+
+    # Fabricated quote on adder even though amount_usd happens to match
+    bad_quote_payload = json.dumps(
+        {
+            "vendors": [
+                {
+                    "vendor": "Vendor A",
+                    "base_price_usd": 315000,
+                    "base_price_quote": "Base Bid Price: $315,000 USD",
+                    "adders": [
+                        {
+                            "description": "VFD",
+                            "amount_usd": 38000,
+                            "status": "priced",
+                            "quote": "THIS QUOTE DOES NOT EXIST",
+                            "document": "bid_a.md",
+                        }
+                    ],
+                    "exclusions": [],
+                    "lead_time_weeks": None,
+                    "notes": "",
+                }
+            ],
+            "recommended_vendor": "Vendor A",
+            "recommendation_rationale": "Lowest.",
+            "findings": [
+                {
+                    "id": "BID-001",
+                    "category": "Pricing",
+                    "status": "aligned",
+                    "summary": "Vendor A base $315,000.",
+                    "confidence": 0.95,
+                    "sources": [{"document": "bid_a.md", "location": "L2", "excerpt": "Base Bid Price: $315,000 USD"}],
+                }
+            ],
+        }
+    )
+    res = run_bid_leveling(
+        str(spec), [str(bid_a)], client=SequenceClient([(bad_quote_payload, "stop")]), logger=logger
+    )
+    assert res.data.vendors[0].adders[0].status == "unpriced"
+    assert res.review_status == "needs_human_review"
+
+
+def test_strict_id_match_does_not_relabel_hallucinated_req_id(tmp_path: Path) -> None:
+    """A mismatched REQ-999 ID must not be silently relabeled to REQ-002."""
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec\n- Voltage: 480V\n- Bus: 3000 A\n", encoding="utf-8")
+    sub = tmp_path / "sub.md"
+    sub.write_text("# Sub\n- Voltage: 480V\n- Bus: 3000 A\n", encoding="utf-8")
+    logger = RunLogger(log_path=tmp_path / "runs.jsonl")
+
+    payload = json.dumps(
+        {
+            "findings": [
+                {
+                    "id": "REQ-001",
+                    "category": "Spec",
+                    "status": "complies",
+                    "summary": "Matches 480V.",
+                    "confidence": 0.95,
+                    "sources": [
+                        {"document": "spec.md", "location": "L2", "excerpt": "480V"},
+                        {"document": "sub.md", "location": "L2", "excerpt": "480V"},
+                    ],
+                },
+                {
+                    "id": "REQ-999",
+                    "category": "Spec",
+                    "status": "complies",
+                    "summary": "Matches 3000 A.",
+                    "confidence": 0.95,
+                    "sources": [
+                        {"document": "spec.md", "location": "L3", "excerpt": "3000 A"},
+                        {"document": "sub.md", "location": "L3", "excerpt": "3000 A"},
+                    ],
+                },
+            ]
+        }
+    )
+    res = run_compliance_check(
+        str(spec), str(sub), client=SequenceClient([(payload, "stop")]), logger=logger
+    )
+    assert res.findings[1].id == "REQ-002"
+    assert res.findings[1].summary.startswith("Not evaluated:")
+    assert res.review_status == "needs_human_review"
+
+
+def test_gemini_fallback_when_groq_key_missing_and_error_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing GROQ_API_KEY falls back to GEMINI_API_KEY if set; errors are logged to runs.jsonl."""
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-gemini")
+
+    def fake_httpx_post(url, params=None, json=None, timeout=None):
+        return SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"findings": []}'}]}}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5},
+            },
+        )
+
+    monkeypatch.setattr("kaya_procurement.servers._common.httpx.post", fake_httpx_post)
+    state: dict[str, float | int | str] = {
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "latency_ms": 0.0,
+    }
+    assert call_groq_json("openai/gpt-oss-20b", [{"role": "user", "content": "hi"}], state) == '{"findings": []}'
+    assert state["provider"] == "gemini"
+
+    log_path = tmp_path / "runs.jsonl"
+    logger = RunLogger(log_path=log_path)
+    run_compliance_check(str(tmp_path / "missing.md"), str(tmp_path / "missing2.md"), logger=logger)
+    logged = json.loads(log_path.read_text(encoding="utf-8").strip())
+    assert "error" in logged and "not found" in logged["error"].lower()

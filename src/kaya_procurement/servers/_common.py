@@ -185,6 +185,45 @@ def load_indexed_document(path: Path) -> str:
     return indexed
 
 
+def load_spec_and_bids(
+    spec_path: str,
+    bid_paths: list[str],
+) -> tuple[Path, str, list[tuple[str, str]], dict[str, str]]:
+    """Validate and load a specification and non-empty list of vendor bid documents."""
+    spec_file = Path(spec_path)
+    if not spec_file.is_file():
+        raise FileNotFoundError(f"Specification file not found: {spec_path}")
+    if not bid_paths:
+        raise ValueError("At least one bid_path is required.")
+
+    spec_raw, spec_indexed = load_document(spec_file)
+    doc_texts: dict[str, str] = {spec_file.name: spec_raw}
+    bids_indexed: list[tuple[str, str]] = []
+    for bp in bid_paths:
+        bid_file = Path(bp)
+        if not bid_file.is_file():
+            raise FileNotFoundError(f"Bid file not found: {bp}")
+        bid_raw, bid_indexed = load_document(bid_file)
+        doc_texts[bid_file.name] = bid_raw
+        bids_indexed.append((bid_file.name, bid_indexed))
+    return spec_file, spec_indexed, bids_indexed, doc_texts
+
+
+def format_bid_blocks(bids_indexed: list[tuple[str, str]]) -> str:
+    """Format indexed bid documents for inclusion in a specialist user prompt."""
+    return "\n\n".join(
+        f"Vendor Bid Document ({name}):\n---\n{content}\n---"
+        for name, content in bids_indexed
+    )
+
+
+def verify_quote(quote: str | None, corpus: str) -> bool:
+    """Return True if quote is empty or appears in corpus (whitespace-normalized)."""
+    if not quote or not quote.strip():
+        return True
+    return _normalize_whitespace(quote) in _normalize_whitespace(corpus)
+
+
 def format_prior_result(prior_result: AgentResult[Any] | dict[str, Any] | str | None) -> str | None:
     """Serialize a compact summary of a previous specialist's AgentResult for prompt context."""
     if prior_result is None:
@@ -281,6 +320,38 @@ def _call_gemini_json(
     return "".join(str(p.get("text") or "") for p in parts) or "{}"
 
 
+def _invoke_chat_completion(
+    chat_client: ChatClient,
+    model_name: str,
+    messages: list[dict[str, str]],
+    state: dict[str, float | int | str],
+    timeout_s: float,
+    *,
+    record_tpm: bool = False,
+) -> str:
+    """Execute one JSON-mode chat completion, check truncation, and record token usage."""
+    response = chat_client.chat.completions.create(
+        model=model_name,
+        messages=messages,
+        temperature=0.0,
+        response_format={"type": "json_object"},
+        timeout=timeout_s,
+    )
+    if not getattr(response, "choices", None):
+        raise ValueError("LLM response contained no choices.")
+    choice = response.choices[0]
+    if getattr(choice, "finish_reason", None) == "length":
+        raise TruncatedOutputError("LLM output truncated (finish_reason=length).")
+    if response.usage is not None:
+        in_tok = int(response.usage.prompt_tokens or 0)
+        out_tok = int(response.usage.completion_tokens or 0)
+        state["input_tokens"] = int(state.get("input_tokens", 0)) + in_tok
+        state["output_tokens"] = int(state.get("output_tokens", 0)) + out_tok
+        if record_tpm:
+            TPM_LIMITER.record(model_name, in_tok + out_tok)
+    return choice.message.content or "{}"
+
+
 def call_groq_json(
     model_name: str,
     messages: list[dict[str, str]],
@@ -292,47 +363,27 @@ def call_groq_json(
     est_tokens = sum(len(m.get("content", "")) for m in messages) // 4 + 800
 
     if client is not None:
-        response = client.chat.completions.create(
-            model=model_name,
-            messages=messages,
-            temperature=0.0,
-            response_format={"type": "json_object"},
-            timeout=timeout_s,
-        )
-        if not getattr(response, "choices", None):
-            raise ValueError("LLM response contained no choices.")
-        choice = response.choices[0]
-        if getattr(choice, "finish_reason", None) == "length":
-            raise TruncatedOutputError("LLM output truncated (finish_reason=length).")
-        if response.usage is not None:
-            state["input_tokens"] = int(state.get("input_tokens", 0)) + int(response.usage.prompt_tokens or 0)
-            state["output_tokens"] = int(state.get("output_tokens", 0)) + int(response.usage.completion_tokens or 0)
-        return choice.message.content or "{}"
+        return _invoke_chat_completion(client, model_name, messages, state, timeout_s)
+
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    if not os.getenv("GROQ_API_KEY"):
+        if gemini_key:
+            return _call_gemini_json(messages, state, gemini_key)
+        raise RuntimeError("GROQ_API_KEY environment variable is not set.")
 
     groq_client = get_groq_client()
     last_exc: Exception | None = None
     for attempt in range(2):
         TPM_LIMITER.wait_if_needed(model_name, est_tokens)
         try:
-            response = groq_client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=0.0,
-                response_format={"type": "json_object"},
-                timeout=timeout_s,
+            return _invoke_chat_completion(
+                groq_client,
+                model_name,
+                messages,
+                state,
+                timeout_s,
+                record_tpm=True,
             )
-            if not getattr(response, "choices", None):
-                raise ValueError("LLM response contained no choices.")
-            choice = response.choices[0]
-            if getattr(choice, "finish_reason", None) == "length":
-                raise TruncatedOutputError("LLM output truncated (finish_reason=length).")
-            if response.usage is not None:
-                in_tok = int(response.usage.prompt_tokens or 0)
-                out_tok = int(response.usage.completion_tokens or 0)
-                state["input_tokens"] = int(state.get("input_tokens", 0)) + in_tok
-                state["output_tokens"] = int(state.get("output_tokens", 0)) + out_tok
-                TPM_LIMITER.record(model_name, in_tok + out_tok)
-            return choice.message.content or "{}"
         except RateLimitError as exc:
             last_exc = exc
             if attempt == 0:
@@ -343,11 +394,11 @@ def call_groq_json(
             last_exc = exc
             break
 
-    gemini_key = os.getenv("GEMINI_API_KEY")
     if gemini_key:
         return _call_gemini_json(messages, state, gemini_key)
-    assert last_exc is not None
-    raise last_exc
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Groq completion failed without an exception.")
 
 
 def parse_json_object(raw_content: str) -> dict[str, Any]:

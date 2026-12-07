@@ -63,7 +63,7 @@ Run the end-to-end 3-specialist chain on the 480 V switchgear package ([data/swi
 python demo.py
 ```
 
-Run the `pytest` suite:
+Run the `pytest` suite (offline deterministic tests; add `-m live` to include live API smoke tests):
 ```bash
 pytest -v
 ```
@@ -89,7 +89,7 @@ python eval/run_eval.py --held-out
 | :--- | :--- | :--- | :--- |
 | **Spec & Submittal Compliance** | `openai/gpt-oss-20b` | `SPEC_COMPLIANCE_MODEL` | `gemini-2.5-flash` (`GEMINI_FALLBACK_MODEL`) |
 | **Bid Leveling** | `openai/gpt-oss-120b` | `BID_LEVELING_MODEL` | `gemini-2.5-flash` (`GEMINI_FALLBACK_MODEL`) |
-| **Delivery & Schedule Risk** | `llama-3.3-70b-versatile` | `SCHEDULE_RISK_MODEL` | `gemini-2.5-flash` (`GEMINI_FALLBACK_MODEL`) |
+| **Delivery & Schedule Risk** | `qwen/qwen3.8-27b` | `SCHEDULE_RISK_MODEL` | `gemini-2.5-flash` (`GEMINI_FALLBACK_MODEL`) |
 
 ## Real Cost & Latency (From `logs/runs.jsonl`)
 
@@ -119,7 +119,7 @@ Full per-run tables, confusion matrices, and cost/latency breakdowns are saved i
 
 ## Limitations
 
-- **Schedule Risk default model (`llama-3.3-70b-versatile`)**: Returned `HTTP 404 Not Found` on Groq for this account/tier during Run 2 and Held-Out sweeps; set `SCHEDULE_RISK_MODEL` (e.g., to an active model on your Groq tier) or configure `GEMINI_API_KEY` for fallback.
+- **Eval Run 2 & Held-Out `schedule_risk` note**: During Run 2 and Held-Out sweeps, `schedule_risk` used `llama-3.3-70b-versatile`, which returned `HTTP 404 Not Found` on Groq; the default has since been updated to `qwen/qwen3.8-27b` (active on Groq), or you can configure `GEMINI_API_KEY` for fallback.
 - **Groq on-demand TPM limits (8,000 TPM)**: Back-to-back multi-scenario runs trigger the shared 60s TPM limiter (~45–56 s per multi-batch compliance run) and occasional `openai/gpt-oss-120b` failures.
 - **Document formats**: Expects UTF-8 text/Markdown documents; `.pdf` files are rejected with a structured `needs_human_review` error because no PDF text extractor is bundled.
 

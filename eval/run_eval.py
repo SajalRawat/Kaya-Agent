@@ -394,8 +394,13 @@ def main() -> None:
         return
 
     existing_run1 = ""
+    existing_held_out = ""
     if RESULTS_PATH.is_file():
         prev = RESULTS_PATH.read_text(encoding="utf-8")
+        if "## Held-Out Evaluation" in prev:
+            before_held, held_part = prev.split("## Held-Out Evaluation", 1)
+            existing_held_out = "## Held-Out Evaluation" + held_part.strip()
+            prev = before_held.strip()
         if "## Run 2" in prev:
             existing_run1 = prev.split("## Run 2")[0].strip()
         else:
@@ -406,6 +411,8 @@ def main() -> None:
     if existing_run1:
         full_doc += existing_run1 + "\n\n---\n\n"
     full_doc += section + "\n"
+    if existing_held_out:
+        full_doc += "\n---\n\n" + existing_held_out + "\n"
 
     RESULTS_PATH.parent.mkdir(parents=True, exist_ok=True)
     RESULTS_PATH.write_text(full_doc, encoding="utf-8")

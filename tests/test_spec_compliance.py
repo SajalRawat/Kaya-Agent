@@ -223,6 +223,7 @@ def _has_groq_api_key() -> bool:
     return False
 
 
+@pytest.mark.live
 @pytest.mark.skipif(
     not _has_groq_api_key(),
     reason="GROQ_API_KEY not set in environment or .env",

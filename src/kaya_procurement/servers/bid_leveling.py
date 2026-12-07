@@ -21,12 +21,14 @@ from kaya_procurement.servers._common import (
     ChatClient,
     build_metrics,
     call_groq_json,
+    format_bid_blocks,
     format_prior_result,
     has_ungrounded_numbers,
     is_vendor_grounded,
-    load_document,
+    load_spec_and_bids,
     parse_findings_list,
     parse_json_object,
+    verify_quote,
 )
 
 DEFAULT_MODEL_NAME = "openai/gpt-oss-120b"
@@ -114,10 +116,7 @@ def _build_messages(
         "- Use \"unclear\" with confidence < 0.75 whenever pricing, scope, adders, or lead time is unpriced or ambiguous."
     )
 
-    bid_blocks = "\n\n".join(
-        f"Vendor Bid Document ({name}):\n---\n{content}\n---"
-        for name, content in bids_indexed
-    )
+    bid_blocks = format_bid_blocks(bids_indexed)
     compliance_block = (
         f"\n\nPrior Spec & Submittal Compliance Context:\n---\n{compliance_summary}\n---"
         if compliance_summary
@@ -164,6 +163,8 @@ def _parse_response(
 
         if not is_vendor_grounded(v.vendor, combined_corpus):
             grounding_failed = True
+        if not verify_quote(v.base_price_quote, combined_corpus):
+            grounding_failed = True
         if v.base_price_usd is not None and has_ungrounded_numbers(
             f"${v.base_price_usd}", combined_corpus
         ):
@@ -171,8 +172,17 @@ def _parse_response(
 
         priced_amounts: list[float] = []
         for adder in v.adders:
-            if adder.amount_usd is not None:
-                if has_ungrounded_numbers(f"${adder.amount_usd}", combined_corpus):
+            quote_corpus = (
+                doc_texts.get(adder.document, "") if adder.document else combined_corpus
+            )
+            quote_ok = bool(quote_corpus) and verify_quote(adder.quote, quote_corpus)
+            if not quote_ok:
+                adder.amount_usd = None
+                adder.status = "unpriced"
+                v.has_unpriced_adders = True
+                grounding_failed = True
+            elif adder.amount_usd is not None:
+                if has_ungrounded_numbers(f"${adder.amount_usd}", quote_corpus):
                     adder.amount_usd = None
                     adder.status = "unpriced"
                     v.has_unpriced_adders = True
@@ -191,6 +201,13 @@ def _parse_response(
             suffix = " + unpriced" if v.has_unpriced_adders else ""
             v.leveling_formula = f"{' + '.join(terms)}{suffix} = ${total:,.0f}"
             derived_numbers.add(str(total))
+
+    for v in vendors:
+        for free_text in (v.notes, *v.exclusions):
+            if has_ungrounded_numbers(free_text, combined_corpus, extra_allowed=derived_numbers):
+                grounding_failed = True
+    if has_ungrounded_numbers(rationale, combined_corpus, extra_allowed=derived_numbers):
+        grounding_failed = True
 
     if recommended_vendor and not is_vendor_grounded(recommended_vendor, combined_corpus):
         grounding_failed = True
@@ -231,22 +248,9 @@ def run_bid_leveling(
 
     with run_logger.track(model_name, provider=PROVIDER_NAME) as state:
         try:
-            spec_file = Path(spec_path)
-            if not spec_file.is_file():
-                raise FileNotFoundError(f"Specification file not found: {spec_path}")
-            if not bid_paths:
-                raise ValueError("At least one bid_path is required.")
-
-            spec_raw, spec_indexed = load_document(spec_file)
-            doc_texts: dict[str, str] = {spec_file.name: spec_raw}
-            bids_indexed: list[tuple[str, str]] = []
-            for bp in bid_paths:
-                bid_file = Path(bp)
-                if not bid_file.is_file():
-                    raise FileNotFoundError(f"Bid file not found: {bp}")
-                bid_raw, bid_indexed = load_document(bid_file)
-                doc_texts[bid_file.name] = bid_raw
-                bids_indexed.append((bid_file.name, bid_indexed))
+            spec_file, spec_indexed, bids_indexed, doc_texts = load_spec_and_bids(
+                spec_path, bid_paths
+            )
 
             prior_context = compliance_summary or format_prior_result(compliance_result)
             messages = _build_messages(
@@ -289,6 +293,7 @@ def run_bid_leveling(
         specialist=result.specialist,
         metrics=result.metrics,
         review_status=result.review_status,
+        error=error_message,
     )
     return result
 

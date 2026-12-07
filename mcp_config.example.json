@@ -1,0 +1,28 @@
+{
+  "mcpServers": {
+    "kaya-spec-compliance": {
+      "command": "python",
+      "args": ["-m", "kaya_procurement.servers.spec_compliance"],
+      "env": {
+        "GROQ_API_KEY": "${GROQ_API_KEY}",
+        "GEMINI_API_KEY": "${GEMINI_API_KEY}"
+      }
+    },
+    "kaya-bid-leveling": {
+      "command": "python",
+      "args": ["-m", "kaya_procurement.servers.bid_leveling"],
+      "env": {
+        "GROQ_API_KEY": "${GROQ_API_KEY}",
+        "GEMINI_API_KEY": "${GEMINI_API_KEY}"
+      }
+    },
+    "kaya-schedule-risk": {
+      "command": "python",
+      "args": ["-m", "kaya_procurement.servers.schedule_risk"],
+      "env": {
+        "GROQ_API_KEY": "${GROQ_API_KEY}",
+        "GEMINI_API_KEY": "${GEMINI_API_KEY}"
+      }
+    }
+  }
+}

@@ -1,9 +1,8 @@
 """MCP server for Specialist 3: Delivery & Schedule Risk."""
 
-import json
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, field_validator
@@ -18,14 +17,19 @@ from kaya_procurement.schemas import AgentResult, Finding
 from kaya_procurement.servers._common import (
     EXPECTED_RUN_ERRORS,
     PROVIDER_NAME,
+    UNCLEAR_CONFIDENCE_CAP,
     ChatClient,
     build_metrics,
     call_groq_json,
-    load_indexed_document,
+    format_prior_result,
+    has_ungrounded_numbers,
+    is_vendor_grounded,
+    load_document,
     parse_findings_list,
+    parse_json_object,
 )
 
-DEFAULT_MODEL_NAME = "openai/gpt-oss-20b"
+DEFAULT_MODEL_NAME = "llama-3.3-70b-versatile"
 VALID_STATUSES: tuple[str, ...] = ("high_risk", "medium_risk", "low_risk", "unclear")
 
 
@@ -122,16 +126,39 @@ def _get_model_name() -> str:
     return os.getenv("SCHEDULE_RISK_MODEL", DEFAULT_MODEL_NAME)
 
 
-def _parse_response(raw_content: str) -> tuple[str, list[ScheduleRiskItem], list[Finding]]:
+def _parse_response(
+    raw_content: str,
+    doc_texts: dict[str, str],
+    target_on_site_weeks: int,
+) -> tuple[str, list[ScheduleRiskItem], list[Finding], bool]:
     """Parse and validate LLM JSON output into structured schedule risk models."""
-    payload = json.loads(raw_content)
+    payload = parse_json_object(raw_content)
     overall_risk_raw = str(payload.get("overall_risk_level") or "medium").strip().lower()
     overall_risk = overall_risk_raw if overall_risk_raw in ("high", "medium", "low") else "medium"
     critical_items = [
         ScheduleRiskItem.model_validate(item) for item in (payload.get("critical_items") or [])
     ]
-    findings = parse_findings_list(payload.get("findings"), VALID_STATUSES, default_prefix="SCH")
-    return overall_risk, critical_items, findings
+    findings = parse_findings_list(
+        payload.get("findings"),
+        VALID_STATUSES,
+        default_prefix="SCH",
+        doc_texts=doc_texts,
+        extra_allowed_numbers={str(target_on_site_weeks)},
+    )
+
+    combined_corpus = "\n".join(doc_texts.values())
+    grounding_failed = False
+    for item in critical_items:
+        if not is_vendor_grounded(item.vendor, combined_corpus):
+            grounding_failed = True
+        if item.lead_time_weeks is not None and has_ungrounded_numbers(
+            str(item.lead_time_weeks),
+            combined_corpus,
+            extra_allowed={str(target_on_site_weeks)},
+        ):
+            grounding_failed = True
+
+    return overall_risk, critical_items, findings, grounding_failed
 
 
 def run_schedule_risk(
@@ -139,6 +166,7 @@ def run_schedule_risk(
     bid_paths: list[str],
     *,
     target_on_site_weeks: int = 18,
+    bid_leveling_result: AgentResult[Any] | dict[str, Any] | None = None,
     bid_leveling_summary: str | None = None,
     client: ChatClient | None = None,
     logger: RunLogger | None = None,
@@ -152,6 +180,7 @@ def run_schedule_risk(
     critical_items: list[ScheduleRiskItem] = []
     findings: list[Finding] = []
     error_message: str | None = None
+    grounding_failed = False
 
     with run_logger.track(model_name, provider=PROVIDER_NAME) as state:
         try:
@@ -161,23 +190,30 @@ def run_schedule_risk(
             if not bid_paths:
                 raise ValueError("At least one bid_path is required.")
 
+            spec_raw, spec_indexed = load_document(spec_file)
+            doc_texts: dict[str, str] = {spec_file.name: spec_raw}
             bids_indexed: list[tuple[str, str]] = []
             for bp in bid_paths:
                 bid_file = Path(bp)
                 if not bid_file.is_file():
                     raise FileNotFoundError(f"Bid file not found: {bp}")
-                bids_indexed.append((bid_file.name, load_indexed_document(bid_file)))
+                bid_raw, bid_indexed = load_document(bid_file)
+                doc_texts[bid_file.name] = bid_raw
+                bids_indexed.append((bid_file.name, bid_indexed))
 
+            prior_context = bid_leveling_summary or format_prior_result(bid_leveling_result)
             messages = _build_messages(
                 spec_name=spec_file.name,
-                spec_indexed=load_indexed_document(spec_file),
+                spec_indexed=spec_indexed,
                 bids_indexed=bids_indexed,
                 target_on_site_weeks=target_on_site_weeks,
-                bid_leveling_summary=bid_leveling_summary,
+                bid_leveling_summary=prior_context,
             )
 
             content = call_groq_json(model_name, messages, state, client=client)
-            overall_risk, critical_items, findings = _parse_response(content)
+            overall_risk, critical_items, findings, grounding_failed = _parse_response(
+                content, doc_texts, target_on_site_weeks
+            )
         except EXPECTED_RUN_ERRORS as exc:
             error_message = str(exc)
 
@@ -186,6 +222,8 @@ def run_schedule_risk(
     overall_confidence = (
         0.0 if (error_message or not findings) else round(min(f.confidence for f in findings), 4)
     )
+    if grounding_failed and overall_confidence > UNCLEAR_CONFIDENCE_CAP:
+        overall_confidence = UNCLEAR_CONFIDENCE_CAP
     data = ScheduleRiskData(
         spec_path=spec_path,
         bid_paths=bid_paths,
@@ -214,6 +252,7 @@ def assess_schedule_risk(
     spec_path: str,
     bid_paths: list[str],
     target_on_site_weeks: int = 18,
+    bid_leveling_result: dict[str, Any] | None = None,
     bid_leveling_summary: str | None = None,
 ) -> dict:
     """Rank schedule-critical items across bids and propose mitigations."""
@@ -221,6 +260,7 @@ def assess_schedule_risk(
         spec_path,
         bid_paths,
         target_on_site_weeks=target_on_site_weeks,
+        bid_leveling_result=bid_leveling_result,
         bid_leveling_summary=bid_leveling_summary,
     ).model_dump()
 

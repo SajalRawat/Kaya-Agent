@@ -1,6 +1,5 @@
 """End-to-end demo running all 3 Kaya procurement specialists on the 480 V switchgear package."""
 
-import json
 from pathlib import Path
 
 from kaya_procurement.servers.bid_leveling import run_bid_leveling
@@ -36,19 +35,10 @@ def main() -> None:
         print(f"  - [{f.id}] ({f.status}, conf={f.confidence}) {f.summary}")
 
     _print_header("STEP 2: Bid Leveling (Vendors A, B, C)")
-    compliance_context = json.dumps(
-        {
-            "summary": compliance_res.data.summary.model_dump(),
-            "findings": [
-                {"id": f.id, "status": f.status, "summary": f.summary}
-                for f in compliance_res.findings
-            ],
-        }
-    )
     leveling_res = run_bid_leveling(
         SPEC_PATH,
         BID_PATHS,
-        compliance_summary=compliance_context,
+        compliance_result=compliance_res,
     )
     print(f"Model: {leveling_res.metrics.model}")
     print(f"Review Status: {leveling_res.review_status} (confidence={leveling_res.confidence})")
@@ -62,24 +52,11 @@ def main() -> None:
         )
 
     _print_header("STEP 3: Delivery & Schedule Risk (Target: 18 weeks ARO)")
-    leveling_context = json.dumps(
-        {
-            "recommended_vendor": leveling_res.data.recommended_vendor,
-            "vendors": [
-                {
-                    "vendor": v.vendor,
-                    "lead_time_weeks": v.lead_time_weeks,
-                    "exclusions": v.exclusions,
-                }
-                for v in leveling_res.data.vendors
-            ],
-        }
-    )
     schedule_res = run_schedule_risk(
         SPEC_PATH,
         BID_PATHS,
         target_on_site_weeks=18,
-        bid_leveling_summary=leveling_context,
+        bid_leveling_result=leveling_res,
     )
     print(f"Model: {schedule_res.metrics.model}")
     print(f"Review Status: {schedule_res.review_status} (confidence={schedule_res.confidence})")

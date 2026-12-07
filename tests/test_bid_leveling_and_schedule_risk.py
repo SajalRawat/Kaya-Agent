@@ -40,7 +40,7 @@ class FakeGroqClient:
 def test_bid_leveling_contract_and_logging(tmp_path: Path) -> None:
     """Verify bid leveling normalizes bids, enforces citations, and logs metrics."""
     spec = tmp_path / "spec.md"
-    spec.write_text("# Spec\n- 65 kAIC\n- IR Windows\n", encoding="utf-8")
+    spec.write_text("# Spec\n- 65 kAIC\n- IR Windows ($18,500)\n", encoding="utf-8")
     bid_a = tmp_path / "bid_a.md"
     bid_a.write_text("# Vendor A\n- Price: $410,000\n- Excludes IR windows\n", encoding="utf-8")
     bid_b = tmp_path / "bid_b.md"

@@ -10,12 +10,14 @@ from typing import Iterator
 
 from kaya_procurement.schemas import RunMetrics
 
-# Rough Groq pricing (USD per 1M tokens)
+# Rough Groq & Gemini pricing (USD per 1M tokens)
 GROQ_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "llama-3.1-8b-instant": (0.05, 0.08),
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "openai/gpt-oss-20b": (0.075, 0.30),
     "openai/gpt-oss-120b": (0.15, 0.60),
+    "gemini-2.5-flash": (0.15, 0.60),
+    "gemini-2.0-flash": (0.10, 0.40),
 }
 
 

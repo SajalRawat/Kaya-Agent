@@ -3,39 +3,36 @@
 import json
 import os
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Literal
 
 from dotenv import load_dotenv
-from groq import Groq
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 try:
     from mcp.server.mcpserver import MCPServer
 except ImportError:  # pragma: no cover - fallback for mcp<2
     from mcp.server.fastmcp import FastMCP as MCPServer
 
-from kaya_procurement.metrics import RunLogger, estimate_cost_usd
-from kaya_procurement.schemas import (
-    CONFIDENCE_THRESHOLD,
-    AgentResult,
-    Finding,
-    RunMetrics,
-    Source,
+from kaya_procurement.metrics import RunLogger
+from kaya_procurement.schemas import AgentResult, Finding
+from kaya_procurement.servers._common import (
+    EXPECTED_RUN_ERRORS,
+    PROVIDER_NAME,
+    ChatClient,
+    build_metrics,
+    call_groq_json,
+    load_indexed_document,
+    parse_findings_list,
 )
 
-PROVIDER_NAME = "groq"
 DEFAULT_MODEL_NAME = "openai/gpt-oss-20b"
 VALID_STATUSES: tuple[str, ...] = ("high_risk", "medium_risk", "low_risk", "unclear")
-UNCLEAR_CONFIDENCE_CAP = round(CONFIDENCE_THRESHOLD - 0.05, 2)
-
-
-class ChatClient(Protocol):
-    """Minimal structural interface for chat completion clients."""
-
-    chat: Any
 
 
 mcp = MCPServer("schedule-risk-specialist")
+
+
+RiskLevel = Literal["high", "medium", "low"]
 
 
 class ScheduleRiskItem(BaseModel):
@@ -45,8 +42,14 @@ class ScheduleRiskItem(BaseModel):
     item: str
     vendor: str = "All"
     lead_time_weeks: int | None = None
-    risk_level: str
+    risk_level: RiskLevel
     mitigation: str
+
+    @field_validator("risk_level", mode="before")
+    @classmethod
+    def _normalize_risk_level(cls, value: object) -> str:
+        normalized = str(value).strip().lower()
+        return normalized if normalized in ("high", "medium", "low") else "medium"
 
 
 class ScheduleRiskData(BaseModel):
@@ -55,15 +58,9 @@ class ScheduleRiskData(BaseModel):
     spec_path: str
     bid_paths: list[str]
     target_on_site_weeks: int
-    overall_risk_level: str = "unknown"
+    overall_risk_level: Literal["high", "medium", "low", "unknown"] = "unknown"
     critical_items: list[ScheduleRiskItem] = Field(default_factory=list)
     error: str | None = None
-
-
-def _load_indexed_document(path: Path) -> str:
-    """Read a UTF-8 document and prefix each line with its 1-based line number."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return "\n".join(f"L{idx}: {line}" for idx, line in enumerate(lines, start=1))
 
 
 def _build_messages(
@@ -125,53 +122,15 @@ def _get_model_name() -> str:
     return os.getenv("SCHEDULE_RISK_MODEL", DEFAULT_MODEL_NAME)
 
 
-def _get_groq_client() -> Groq:
-    """Create a Groq client using GROQ_API_KEY from the environment."""
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise RuntimeError("GROQ_API_KEY environment variable is not set.")
-    return Groq(api_key=api_key)
-
-
 def _parse_response(raw_content: str) -> tuple[str, list[ScheduleRiskItem], list[Finding]]:
     """Parse and validate LLM JSON output into structured schedule risk models."""
     payload = json.loads(raw_content)
-    overall_risk = str(payload.get("overall_risk_level") or "medium").lower()
-
-    raw_items = payload.get("critical_items") or []
-    critical_items = [ScheduleRiskItem.model_validate(item) for item in raw_items]
-
-    raw_findings = payload.get("findings")
-    if not isinstance(raw_findings, list):
-        raise ValueError("LLM response JSON must contain a 'findings' list.")
-
-    findings: list[Finding] = []
-    for idx, item in enumerate(raw_findings, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(f"Finding #{idx} must be a JSON object.")
-
-        status_raw = str(item.get("status", "unclear")).strip().lower()
-        status = status_raw if status_raw in VALID_STATUSES else "unclear"
-
-        raw_sources = item.get("sources") or []
-        sources = [Source.model_validate(s) for s in raw_sources]
-
-        confidence = float(item.get("confidence", 0.0))
-        confidence = max(0.0, min(1.0, confidence))
-        if status == "unclear" and confidence >= CONFIDENCE_THRESHOLD:
-            confidence = UNCLEAR_CONFIDENCE_CAP
-
-        findings.append(
-            Finding(
-                id=str(item.get("id") or f"SCH-{idx:03d}"),
-                category=str(item.get("category") or "Schedule Risk"),
-                status=status,
-                summary=str(item.get("summary") or "No summary provided."),
-                confidence=round(confidence, 4),
-                sources=sources,
-            )
-        )
-
+    overall_risk_raw = str(payload.get("overall_risk_level") or "medium").strip().lower()
+    overall_risk = overall_risk_raw if overall_risk_raw in ("high", "medium", "low") else "medium"
+    critical_items = [
+        ScheduleRiskItem.model_validate(item) for item in (payload.get("critical_items") or [])
+    ]
+    findings = parse_findings_list(payload.get("findings"), VALID_STATUSES, default_prefix="SCH")
     return overall_risk, critical_items, findings
 
 
@@ -207,43 +166,22 @@ def run_schedule_risk(
                 bid_file = Path(bp)
                 if not bid_file.is_file():
                     raise FileNotFoundError(f"Bid file not found: {bp}")
-                bids_indexed.append((bid_file.name, _load_indexed_document(bid_file)))
+                bids_indexed.append((bid_file.name, load_indexed_document(bid_file)))
 
             messages = _build_messages(
                 spec_name=spec_file.name,
-                spec_indexed=_load_indexed_document(spec_file),
+                spec_indexed=load_indexed_document(spec_file),
                 bids_indexed=bids_indexed,
                 target_on_site_weeks=target_on_site_weeks,
                 bid_leveling_summary=bid_leveling_summary,
             )
 
-            groq_client = client if client is not None else _get_groq_client()
-            response = groq_client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=0.0,
-                response_format={"type": "json_object"},
-            )
-
-            if response.usage is not None:
-                state["input_tokens"] = int(response.usage.prompt_tokens or 0)
-                state["output_tokens"] = int(response.usage.completion_tokens or 0)
-
-            content = response.choices[0].message.content or "{}"
+            content = call_groq_json(model_name, messages, state, client=client)
             overall_risk, critical_items, findings = _parse_response(content)
-        except Exception as exc:
+        except EXPECTED_RUN_ERRORS as exc:
             error_message = str(exc)
 
-    input_tokens = int(state["input_tokens"])
-    output_tokens = int(state["output_tokens"])
-    metrics = RunMetrics(
-        provider=str(state["provider"]),
-        model=str(state["model"]),
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cost_usd=estimate_cost_usd(model_name, input_tokens, output_tokens),
-        latency_ms=float(state["latency_ms"]),
-    )
+    metrics = build_metrics(model_name, state)
 
     overall_confidence = (
         0.0 if (error_message or not findings) else round(min(f.confidence for f in findings), 4)

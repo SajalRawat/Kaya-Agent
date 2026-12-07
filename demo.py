@@ -39,9 +39,11 @@ def main() -> None:
     compliance_context = json.dumps(
         {
             "summary": compliance_res.data.summary.model_dump(),
-            "findings": [f.model_dump() for f in compliance_res.findings],
-        },
-        indent=2,
+            "findings": [
+                {"id": f.id, "status": f.status, "summary": f.summary}
+                for f in compliance_res.findings
+            ],
+        }
     )
     leveling_res = run_bid_leveling(
         SPEC_PATH,
@@ -63,9 +65,15 @@ def main() -> None:
     leveling_context = json.dumps(
         {
             "recommended_vendor": leveling_res.data.recommended_vendor,
-            "vendors": [v.model_dump() for v in leveling_res.data.vendors],
-        },
-        indent=2,
+            "vendors": [
+                {
+                    "vendor": v.vendor,
+                    "lead_time_weeks": v.lead_time_weeks,
+                    "exclusions": v.exclusions,
+                }
+                for v in leveling_res.data.vendors
+            ],
+        }
     )
     schedule_res = run_schedule_risk(
         SPEC_PATH,

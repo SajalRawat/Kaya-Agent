@@ -151,3 +151,84 @@ def test_schedule_risk_unclear_triggers_human_review(tmp_path: Path) -> None:
     assert result.data.critical_items[0].rank == 1
     assert result.metrics.model == SCHEDULE_MODEL
     assert result.metrics.cost_usd > 0.0
+
+
+def test_bid_leveling_error_paths(tmp_path: Path, monkeypatch) -> None:
+    """Verify missing files, empty bid_paths, missing API key, and missing findings return needs_human_review."""
+    log_file = tmp_path / "runs.jsonl"
+    logger = RunLogger(log_path=log_file)
+
+    missing_spec = run_bid_leveling(str(tmp_path / "nope.md"), ["b.md"], logger=logger)
+    assert missing_spec.review_status == "needs_human_review"
+    assert missing_spec.confidence == 0.0
+    assert missing_spec.data.error
+
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec\n", encoding="utf-8")
+    empty_bids = run_bid_leveling(str(spec), [], logger=logger)
+    assert empty_bids.review_status == "needs_human_review"
+    assert empty_bids.data.error == "At least one bid_path is required."
+
+    bid = tmp_path / "bid.md"
+    bid.write_text("# Bid\n", encoding="utf-8")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr("kaya_procurement.servers.bid_leveling.load_dotenv", lambda: None)
+    no_key = run_bid_leveling(str(spec), [str(bid)], logger=logger)
+    assert no_key.review_status == "needs_human_review"
+    assert "GROQ_API_KEY" in (no_key.data.error or "")
+
+    bad_json = run_bid_leveling(
+        str(spec),
+        [str(bid)],
+        client=FakeGroqClient({"vendors": []}),
+        logger=logger,
+    )
+    assert bad_json.review_status == "needs_human_review"
+    assert "findings" in (bad_json.data.error or "")
+
+
+def test_schedule_risk_normalizes_case_and_handles_missing_files(tmp_path: Path) -> None:
+    """Verify uppercase risk levels normalize cleanly and missing files fail safely."""
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec\n", encoding="utf-8")
+    bid = tmp_path / "bid.md"
+    bid.write_text("# Bid\n", encoding="utf-8")
+    log_file = tmp_path / "runs.jsonl"
+
+    payload = {
+        "overall_risk_level": "HIGH",
+        "critical_items": [
+            {
+                "rank": 1,
+                "item": "Breaker Frame",
+                "vendor": "Vendor B",
+                "lead_time_weeks": 22,
+                "risk_level": "HIGH",
+                "mitigation": "Expedite.",
+            }
+        ],
+        "findings": [
+            {
+                "id": "SCH-001",
+                "category": "Lead Time",
+                "status": "high_risk",
+                "summary": "22w exceeds 18w.",
+                "confidence": 0.9,
+                "sources": [{"document": "bid.md", "location": "L1"}],
+            }
+        ],
+    }
+    res = run_schedule_risk(
+        str(spec),
+        [str(bid)],
+        client=FakeGroqClient(payload),
+        logger=RunLogger(log_path=log_file),
+    )
+    assert res.data.overall_risk_level == "high"
+    assert res.data.critical_items[0].risk_level == "high"
+
+    missing = run_schedule_risk(str(spec), [str(tmp_path / "missing.md")], logger=RunLogger(log_path=log_file))
+    assert missing.review_status == "needs_human_review"
+    assert missing.confidence == 0.0
+    assert missing.data.error
+

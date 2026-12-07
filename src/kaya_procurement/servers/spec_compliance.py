@@ -3,10 +3,8 @@
 import json
 import os
 from pathlib import Path
-from typing import Any, Protocol
 
 from dotenv import load_dotenv
-from groq import Groq
 from pydantic import BaseModel, Field
 
 try:
@@ -14,25 +12,20 @@ try:
 except ImportError:  # pragma: no cover - fallback for mcp<2
     from mcp.server.fastmcp import FastMCP as MCPServer
 
-from kaya_procurement.metrics import RunLogger, estimate_cost_usd
-from kaya_procurement.schemas import (
-    CONFIDENCE_THRESHOLD,
-    AgentResult,
-    Finding,
-    RunMetrics,
-    Source,
+from kaya_procurement.metrics import RunLogger
+from kaya_procurement.schemas import AgentResult, Finding
+from kaya_procurement.servers._common import (
+    EXPECTED_RUN_ERRORS,
+    PROVIDER_NAME,
+    ChatClient,
+    build_metrics,
+    call_groq_json,
+    load_indexed_document,
+    parse_findings_list,
 )
 
-PROVIDER_NAME = "groq"
 DEFAULT_MODEL_NAME = "openai/gpt-oss-20b"
 VALID_STATUSES: tuple[str, ...] = ("complies", "deviates", "missing", "unclear")
-UNCLEAR_CONFIDENCE_CAP = round(CONFIDENCE_THRESHOLD - 0.05, 2)
-
-
-class ChatClient(Protocol):
-    """Minimal structural interface for chat completion clients."""
-
-    chat: Any
 
 mcp = MCPServer("spec-compliance-specialist")
 
@@ -54,13 +47,6 @@ class ComplianceData(BaseModel):
     total_requirements: int = 0
     summary: ComplianceSummary = Field(default_factory=ComplianceSummary)
     error: str | None = None
-
-
-def _load_indexed_document(path: Path) -> str:
-    """Read a UTF-8 document and prefix each line with its 1-based line number."""
-    text = path.read_text(encoding="utf-8")
-    lines = text.splitlines()
-    return "\n".join(f"L{idx}: {line}" for idx, line in enumerate(lines, start=1))
 
 
 def _build_messages(
@@ -119,14 +105,6 @@ def _get_model_name() -> str:
     return os.getenv("SPEC_COMPLIANCE_MODEL", DEFAULT_MODEL_NAME)
 
 
-def _get_groq_client() -> Groq:
-    """Create a Groq client using GROQ_API_KEY from the environment."""
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise RuntimeError("GROQ_API_KEY environment variable is not set.")
-    return Groq(api_key=api_key)
-
-
 def _parse_findings(
     raw_content: str,
     spec_name: str,
@@ -134,39 +112,12 @@ def _parse_findings(
 ) -> list[Finding]:
     """Parse and validate LLM JSON output into Finding objects."""
     payload = json.loads(raw_content)
-    raw_findings = payload.get("findings")
-    if not isinstance(raw_findings, list):
-        raise ValueError("LLM response JSON must contain a 'findings' list.")
-
-    findings: list[Finding] = []
-    for idx, item in enumerate(raw_findings, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(f"Finding #{idx} must be a JSON object.")
-
-        status_raw = str(item.get("status", "unclear")).strip().lower()
-        status = status_raw if status_raw in VALID_STATUSES else "unclear"
-
-        raw_sources = item.get("sources") or []
-        sources = [Source.model_validate(s) for s in raw_sources]
-        cited_docs = {s.document for s in sources}
-        has_both_docs = spec_name in cited_docs and submittal_name in cited_docs
-
-        confidence = float(item.get("confidence", 0.0))
-        confidence = max(0.0, min(1.0, confidence))
-        if (status == "unclear" or not has_both_docs) and confidence >= CONFIDENCE_THRESHOLD:
-            confidence = UNCLEAR_CONFIDENCE_CAP
-
-        findings.append(
-            Finding(
-                id=str(item.get("id") or f"REQ-{idx:03d}"),
-                category=str(item.get("category") or "General"),
-                status=status,
-                summary=str(item.get("summary") or "No summary provided."),
-                confidence=round(confidence, 4),
-                sources=sources,
-            )
-        )
-    return findings
+    return parse_findings_list(
+        payload.get("findings"),
+        VALID_STATUSES,
+        default_prefix="REQ",
+        required_docs={spec_name, submittal_name},
+    )
 
 
 def _summarize_findings(findings: list[Finding]) -> ComplianceSummary:
@@ -209,8 +160,8 @@ def run_compliance_check(
             if not submittal_file.is_file():
                 raise FileNotFoundError(f"Submittal file not found: {submittal_path}")
 
-            spec_indexed = _load_indexed_document(spec_file)
-            submittal_indexed = _load_indexed_document(submittal_file)
+            spec_indexed = load_indexed_document(spec_file)
+            submittal_indexed = load_indexed_document(submittal_file)
             messages = _build_messages(
                 spec_name=spec_file.name,
                 spec_indexed=spec_indexed,
@@ -218,33 +169,12 @@ def run_compliance_check(
                 submittal_indexed=submittal_indexed,
             )
 
-            groq_client = client if client is not None else _get_groq_client()
-            response = groq_client.chat.completions.create(
-                model=model_name,
-                messages=messages,
-                temperature=0.0,
-                response_format={"type": "json_object"},
-            )
-
-            if response.usage is not None:
-                state["input_tokens"] = int(response.usage.prompt_tokens or 0)
-                state["output_tokens"] = int(response.usage.completion_tokens or 0)
-
-            content = response.choices[0].message.content or "{}"
+            content = call_groq_json(model_name, messages, state, client=client)
             findings = _parse_findings(content, spec_file.name, submittal_file.name)
-        except Exception as exc:
+        except EXPECTED_RUN_ERRORS as exc:
             error_message = str(exc)
 
-    input_tokens = int(state["input_tokens"])
-    output_tokens = int(state["output_tokens"])
-    metrics = RunMetrics(
-        provider=str(state["provider"]),
-        model=str(state["model"]),
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cost_usd=estimate_cost_usd(model_name, input_tokens, output_tokens),
-        latency_ms=float(state["latency_ms"]),
-    )
+    metrics = build_metrics(model_name, state)
 
     overall_confidence = 0.0 if error_message else _compute_overall_confidence(findings)
     data = ComplianceData(

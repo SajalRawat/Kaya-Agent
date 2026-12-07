@@ -75,7 +75,7 @@ python -m kaya_procurement.servers.bid_leveling
 python -m kaya_procurement.servers.schedule_risk
 ```
 
-See [mcp_config.example.json](mcp_config.example.json) for an MCP client configuration connecting an orchestrator to all three stdio servers.
+See [mcp_config.example.json](mcp_config.example.json) for an MCP client configuration connecting an orchestrator to all three stdio servers (if your MCP client does not run inside the activated `.venv`, set `"command"` to `.venv/Scripts/python.exe` on Windows or `.venv/bin/python` on macOS/Linux).
 
 Run the real-model evaluation harness:
 ```bash
@@ -93,13 +93,14 @@ python eval/run_eval.py --held-out
 
 ## Real Cost & Latency (From `logs/runs.jsonl`)
 
-Aggregated across 51 successful live Groq runs (out of 76 total logged runs in `logs/runs.jsonl`):
+Aggregated across 54 successful live Groq runs (out of 79 total logged runs in `logs/runs.jsonl`):
 
 | Specialist | Model | Successful Runs | Avg Cost (USD) | Cost Range (USD) | Avg Latency (ms) | Latency Range (ms) |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| **Spec & Submittal Compliance** | `openai/gpt-oss-20b` | 27 | \$0.000803 | \$0.000356 – \$0.001096 | 25,580.88 | 2,069.26 – 56,593.93 |
-| **Bid Leveling** | `openai/gpt-oss-120b` | 17 | \$0.001966 | \$0.001615 – \$0.002276 | 11,863.21 | 5,362.06 – 61,446.73 |
-| **Delivery & Schedule Risk** | `openai/gpt-oss-20b` | 7 | \$0.000696 | \$0.000480 – \$0.000852 | 10,858.29 | 2,528.28 – 27,128.08 |
+| **Spec & Submittal Compliance** | `openai/gpt-oss-20b` | 28 | \$0.000809 | \$0.000356 – \$0.001096 | 24,859.40 | 2,069.26 – 56,593.93 |
+| **Bid Leveling** | `openai/gpt-oss-120b` | 18 | \$0.001977 | \$0.001615 – \$0.002276 | 11,927.28 | 5,362.06 – 61,446.73 |
+| **Delivery & Schedule Risk** | `qwen/qwen3.8-27b` | 1 | \$0.001378 | \$0.001378 – \$0.001378 | 3,349.52 | 3,349.52 – 3,349.52 |
+| **Delivery & Schedule Risk** *(historical)* | `openai/gpt-oss-20b` | 7 | \$0.000696 | \$0.000480 – \$0.000852 | 10,858.29 | 2,528.28 – 27,128.08 |
 
 > **Note:** Higher latencies in `spec_compliance` (`~44–56 s`) reflect the shared 60s TPM limiter pacing across back-to-back batched runs during the 3x evaluation sweeps; unthrottled single runs complete in `2.1–5.2 s`.
 

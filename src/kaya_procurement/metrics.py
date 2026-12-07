@@ -2,6 +2,7 @@
 
 import json
 import time
+import warnings
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,7 +21,10 @@ GROQ_PRICING_PER_1M: dict[str, tuple[float, float]] = {
 
 def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
     """Estimate USD cost for a model run based on token counts."""
-    in_rate, out_rate = GROQ_PRICING_PER_1M.get(model, (0.0, 0.0))
+    if model not in GROQ_PRICING_PER_1M:
+        warnings.warn(f"Unknown Groq model pricing for '{model}'; defaulting cost_usd to 0.0.", stacklevel=2)
+        return 0.0
+    in_rate, out_rate = GROQ_PRICING_PER_1M[model]
     return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000, 6)
 
 

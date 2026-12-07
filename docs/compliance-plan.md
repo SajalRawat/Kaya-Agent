@@ -28,7 +28,7 @@ Both files are read as UTF-8 text. If a file is missing or unreadable, the speci
 
 2. **Requirement Extraction & Compliance Comparison (LLM)**
    - Read `GROQ_API_KEY` from environment variables (`os.getenv("GROQ_API_KEY")`, loaded via `python-dotenv` if `.env` is present; never hardcoded).
-   - Call Groq (`llama-3.1-8b-instant`) with JSON mode (`response_format={"type": "json_object"}`) to:
+   - Call Groq (`openai/gpt-oss-20b`, overridable via `SPEC_COMPLIANCE_MODEL`) with JSON mode (`response_format={"type": "json_object"}`) to:
      - Extract every discrete requirement from the specification.
      - Compare each requirement against the vendor submittal.
      - Classify each item as `complies`, `deviates`, `missing`, or `unclear`.
@@ -41,7 +41,7 @@ Both files are read as UTF-8 text. If a file is missing or unreadable, the speci
    - Build `AgentResult[ComplianceData]`, whose `@model_validator` automatically sets `review_status = "needs_human_review"` whenever `confidence < 0.75` or any finding has `confidence < 0.75`.
 
 4. **Telemetry & Logging (`RunLogger`)**
-   - Capture `provider="groq"`, `model="llama-3.1-8b-instant"`, `input_tokens`, `output_tokens`, `cost_usd`, and `latency_ms` in `RunMetrics`.
+   - Capture `provider="groq"`, `model`, `input_tokens`, `output_tokens`, `cost_usd`, and `latency_ms` in `RunMetrics`.
    - Append the record (including `provider`) to `logs/runs.jsonl`.
 
 ---
@@ -51,7 +51,7 @@ Both files are read as UTF-8 text. If a file is missing or unreadable, the speci
 | Component | Model / Runtime | Responsibility |
 | :--- | :--- | :--- |
 | Document loading, line/section indexing | Python (deterministic) | Read files, attach section/line metadata |
-| Requirement extraction, comparison, classification, citation, & per-finding confidence | `llama-3.1-8b-instant` (Groq) | Produce structured `findings` (`complies` / `deviates` / `missing` / `unclear`) with `Source` citations and confidence scores |
+| Requirement extraction, comparison, classification, citation, & per-finding confidence | `openai/gpt-oss-20b` (Groq) | Produce structured `findings` (`complies` / `deviates` / `missing` / `unclear`) with `Source` citations and confidence scores |
 | Schema validation, threshold check, & logging | Python + Pydantic v2 | Enforce `AgentResult` contract, `CONFIDENCE_THRESHOLD` (`0.75`), and log run metrics with `provider` |
 
 ---

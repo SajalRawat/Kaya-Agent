@@ -1,0 +1,153 @@
+"""Tests for Specialist 2 (Bid Leveling) and Specialist 3 (Delivery & Schedule Risk)."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from kaya_procurement.metrics import RunLogger
+from kaya_procurement.schemas import CONFIDENCE_THRESHOLD
+from kaya_procurement.servers.bid_leveling import (
+    DEFAULT_MODEL_NAME as BID_MODEL,
+    run_bid_leveling,
+)
+from kaya_procurement.servers.schedule_risk import (
+    DEFAULT_MODEL_NAME as SCHEDULE_MODEL,
+    run_schedule_risk,
+)
+
+
+class FakeGroqClient:
+    """Minimal Groq client stub that captures prompts and returns a JSON payload."""
+
+    def __init__(self, payload: dict, prompt_tokens: int = 510, completion_tokens: int = 240) -> None:
+        self.payload = payload
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
+        self.captured_calls: list[dict] = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        self.captured_calls.append(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(self.payload)))],
+            usage=SimpleNamespace(
+                prompt_tokens=self.prompt_tokens,
+                completion_tokens=self.completion_tokens,
+            ),
+        )
+
+
+def test_bid_leveling_contract_and_logging(tmp_path: Path) -> None:
+    """Verify bid leveling normalizes bids, enforces citations, and logs metrics."""
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec\n- 65 kAIC\n- IR Windows\n", encoding="utf-8")
+    bid_a = tmp_path / "bid_a.md"
+    bid_a.write_text("# Vendor A\n- Price: $410,000\n- Excludes IR windows\n", encoding="utf-8")
+    bid_b = tmp_path / "bid_b.md"
+    bid_b.write_text("# Vendor B\n- Price: $435,000\n- Includes IR windows\n", encoding="utf-8")
+
+    payload = {
+        "vendors": [
+            {
+                "vendor": "Vendor A",
+                "base_price_usd": 410000,
+                "normalized_price_usd": 428500,
+                "exclusions": ["IR windows (+$18,500)"],
+                "lead_time_weeks": 16,
+                "notes": "Low base price but excludes IR windows.",
+            },
+            {
+                "vendor": "Vendor B",
+                "base_price_usd": 435000,
+                "normalized_price_usd": 435000,
+                "exclusions": [],
+                "lead_time_weeks": 17,
+                "notes": "Fully compliant turnkey scope.",
+            },
+        ],
+        "recommended_vendor": "Vendor A",
+        "recommendation_rationale": "Lowest normalized cost even after adding IR windows.",
+        "findings": [
+            {
+                "id": "BID-001",
+                "category": "Hidden Exclusion",
+                "status": "exclusion",
+                "summary": "Vendor A excludes IR windows; normalized total adds $18,500.",
+                "confidence": 0.92,
+                "sources": [
+                    {"document": "bid_a.md", "location": "L3", "excerpt": "Excludes IR windows"},
+                    {"document": "spec.md", "location": "L3", "excerpt": "IR Windows"},
+                ],
+            }
+        ],
+    }
+
+    log_file = tmp_path / "runs.jsonl"
+    result = run_bid_leveling(
+        str(spec),
+        [str(bid_a), str(bid_b)],
+        compliance_summary="Vendor A missing IR windows.",
+        client=FakeGroqClient(payload),
+        logger=RunLogger(log_path=log_file),
+    )
+
+    assert result.specialist == "bid_leveling"
+    assert result.review_status == "approved"
+    assert result.data.recommended_vendor == "Vendor A"
+    assert len(result.data.vendors) == 2
+    assert result.metrics.model == BID_MODEL
+    assert result.metrics.cost_usd > 0.0
+
+    logged = json.loads(log_file.read_text(encoding="utf-8").strip())
+    assert logged["specialist"] == "bid_leveling"
+    assert logged["model"] == BID_MODEL
+
+
+def test_schedule_risk_unclear_triggers_human_review(tmp_path: Path) -> None:
+    """Verify unclear schedule findings cap confidence below threshold and flag review."""
+    spec = tmp_path / "spec.md"
+    spec.write_text("# Spec\n- Delivery: 18 weeks ARO\n", encoding="utf-8")
+    bid_a = tmp_path / "bid_a.md"
+    bid_a.write_text("# Vendor A\n- Delivery: TBD after submittals\n", encoding="utf-8")
+
+    payload = {
+        "overall_risk_level": "high",
+        "critical_items": [
+            {
+                "rank": 1,
+                "item": "Main Switchgear Fabrication",
+                "vendor": "Vendor A",
+                "lead_time_weeks": None,
+                "risk_level": "high",
+                "mitigation": "Require binding lead-time schedule before PO award.",
+            }
+        ],
+        "findings": [
+            {
+                "id": "SCH-001",
+                "category": "Lead Time",
+                "status": "unclear",
+                "summary": "Vendor A lists lead time as TBD after submittals.",
+                "confidence": 0.91,
+                "sources": [
+                    {"document": "bid_a.md", "location": "L2", "excerpt": "Delivery: TBD after submittals"}
+                ],
+            }
+        ],
+    }
+
+    log_file = tmp_path / "runs.jsonl"
+    result = run_schedule_risk(
+        str(spec),
+        [str(bid_a)],
+        target_on_site_weeks=18,
+        client=FakeGroqClient(payload),
+        logger=RunLogger(log_path=log_file),
+    )
+
+    assert result.specialist == "schedule_risk"
+    assert result.confidence < CONFIDENCE_THRESHOLD
+    assert result.review_status == "needs_human_review"
+    assert result.data.critical_items[0].rank == 1
+    assert result.metrics.model == SCHEDULE_MODEL
+    assert result.metrics.cost_usd > 0.0

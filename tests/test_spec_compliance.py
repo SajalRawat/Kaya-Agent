@@ -6,12 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 from kaya_procurement.metrics import RunLogger
 from kaya_procurement.schemas import CONFIDENCE_THRESHOLD
 from kaya_procurement.servers.spec_compliance import (
-    MODEL_NAME,
+    DEFAULT_MODEL_NAME,
     PROVIDER_NAME,
     run_compliance_check,
 )
@@ -94,7 +94,7 @@ def test_eval_fixture_cases(case_dir: Path, tmp_path: Path) -> None:
 
     # RunLogger recorded provider and metrics
     assert result.metrics.provider == PROVIDER_NAME
-    assert result.metrics.model == MODEL_NAME
+    assert result.metrics.model == DEFAULT_MODEL_NAME
     assert result.metrics.input_tokens == 420
     assert result.metrics.output_tokens == 180
     assert result.metrics.cost_usd > 0.0
@@ -104,7 +104,7 @@ def test_eval_fixture_cases(case_dir: Path, tmp_path: Path) -> None:
     assert len(logged_lines) == 1
     record = json.loads(logged_lines[0])
     assert record["provider"] == PROVIDER_NAME
-    assert record["model"] == MODEL_NAME
+    assert record["model"] == DEFAULT_MODEL_NAME
     assert record["specialist"] == "spec_compliance"
     assert record["review_status"] == expected["expected_review_status"]
 
@@ -181,12 +181,55 @@ def test_missing_api_key_returns_needs_human_review(
     assert "GROQ_API_KEY" in result.data.error
 
 
+def test_single_document_citation_triggers_needs_human_review(tmp_path: Path) -> None:
+    """A finding citing only one document must be capped below CONFIDENCE_THRESHOLD."""
+    case_dir = FIXTURES_DIR / "case_01_full_compliance"
+    payload = {
+        "findings": [
+            {
+                "id": "REQ-001",
+                "category": "Electrical Ratings",
+                "status": "complies",
+                "summary": "Matches 480V rating.",
+                "confidence": 0.95,
+                "sources": [
+                    {"document": "spec.md", "location": "L4", "excerpt": "480Y/277V"},
+                ],
+            }
+        ]
+    }
+    fake_client = FakeGroqClient(payload)
+    logger = RunLogger(log_path=tmp_path / "runs.jsonl")
+
+    result = run_compliance_check(
+        str(case_dir / "spec.md"),
+        str(case_dir / "submittal.md"),
+        client=fake_client,
+        logger=logger,
+    )
+
+    assert result.findings[0].confidence < CONFIDENCE_THRESHOLD
+    assert result.confidence < CONFIDENCE_THRESHOLD
+    assert result.review_status == "needs_human_review"
+
+
+def _has_groq_api_key() -> bool:
+    """Check environment or .env without mutating os.environ during collection."""
+    if os.getenv("GROQ_API_KEY"):
+        return True
+    env_file = Path(__file__).resolve().parents[1] / ".env"
+    if env_file.is_file():
+        return bool(dotenv_values(env_file).get("GROQ_API_KEY"))
+    return False
+
+
 @pytest.mark.skipif(
-    not (load_dotenv() or True) or not os.getenv("GROQ_API_KEY"),
+    not _has_groq_api_key(),
     reason="GROQ_API_KEY not set in environment or .env",
 )
 def test_live_groq_eval_smoke(tmp_path: Path) -> None:
     """Live smoke test against Groq API on the mixed package case when GROQ_API_KEY is set."""
+    load_dotenv()
     case_dir = FIXTURES_DIR / "case_05_mixed_package"
     logger = RunLogger(log_path=tmp_path / "live_runs.jsonl")
 
@@ -197,9 +240,16 @@ def test_live_groq_eval_smoke(tmp_path: Path) -> None:
     )
 
     assert result.data.error is None
-    assert len(result.findings) >= 1
+    assert len(result.findings) >= 4
+    assert result.data.summary.complies >= 1
+    assert result.data.summary.deviates >= 1
+    assert result.data.summary.missing >= 1
+    assert result.data.summary.unclear >= 1
+    assert result.review_status == "needs_human_review"
     for finding in result.findings:
-        assert len(finding.sources) >= 1
+        cited_docs = {s.document for s in finding.sources}
+        assert "spec.md" in cited_docs
+        assert "submittal.md" in cited_docs
         assert 0.0 <= finding.confidence <= 1.0
     assert result.metrics.provider == PROVIDER_NAME
     assert result.metrics.input_tokens > 0

@@ -1,0 +1,56 @@
+"""Per-run cost and latency logger for procurement specialist runs."""
+
+import json
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from kaya_procurement.schemas import RunMetrics
+
+# Rough Groq pricing (USD per 1M tokens)
+GROQ_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "llama-3.1-8b-instant": (0.05, 0.08),
+    "llama-3.3-70b-versatile": (0.59, 0.79),
+}
+
+
+def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Estimate USD cost for a model run based on token counts."""
+    in_rate, out_rate = GROQ_PRICING_PER_1M.get(model, (0.0, 0.0))
+    return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000, 6)
+
+
+class RunLogger:
+    """Appends structured per-run cost and latency records to a JSONL log file."""
+
+    def __init__(self, log_path: Path | str = Path("logs/runs.jsonl")) -> None:
+        self.log_path = Path(log_path)
+
+    def log(self, specialist: str, metrics: RunMetrics, review_status: str) -> None:
+        """Write a single run record to disk."""
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "specialist": specialist,
+            "review_status": review_status,
+            **metrics.model_dump(),
+        }
+        with self.log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+
+    @contextmanager
+    def track(self, model: str) -> Iterator[dict[str, float | int | str]]:
+        """Context manager to measure wall-clock latency_ms for a run."""
+        state: dict[str, float | int | str] = {
+            "model": model,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "latency_ms": 0.0,
+        }
+        start = time.perf_counter()
+        try:
+            yield state
+        finally:
+            state["latency_ms"] = round((time.perf_counter() - start) * 1000, 2)

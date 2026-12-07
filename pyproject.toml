@@ -1,0 +1,28 @@
+[project]
+name = "kaya-procurement"
+version = "0.1.0"
+description = "Kaya AI Grand Challenge Track 03: Procurement specialist MCP agents"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7.0",
+    "mcp>=1.2.0",
+    "groq>=0.11.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kaya_procurement"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

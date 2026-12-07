@@ -1,0 +1,34 @@
+{
+  "expected_review_status": "needs_human_review",
+  "max_confidence": 0.74,
+  "expected_summary": {
+    "complies": 0,
+    "deviates": 0,
+    "missing": 0,
+    "unclear": 2
+  },
+  "findings": [
+    {
+      "id": "REQ-001",
+      "category": "Metering",
+      "status": "unclear",
+      "summary": "Submittal states 'per manufacturer standard' with model and protocol TBD; Modbus TCP and harmonic analysis cannot be verified.",
+      "confidence": 0.55,
+      "sources": [
+        {"document": "spec.md", "location": "Section 1 (L4)", "excerpt": "Revenue-grade power quality meter with Modbus TCP and harmonic analysis (up to 63rd order)"},
+        {"document": "submittal.md", "location": "Section 1 (L4)", "excerpt": "Per manufacturer standard, exact model and protocol options TBD"}
+      ]
+    },
+    {
+      "id": "REQ-002",
+      "category": "Testing",
+      "status": "unclear",
+      "summary": "Submittal lists witness testing as 'optional upon request' without confirming mandatory 2-day FWT inclusion.",
+      "confidence": 0.62,
+      "sources": [
+        {"document": "spec.md", "location": "Section 2 (L7)", "excerpt": "Mandatory 2-day witnessed factory acceptance test prior to shipment"},
+        {"document": "submittal.md", "location": "Section 2 (L7)", "excerpt": "witness testing optional upon request"}
+      ]
+    }
+  ]
+}

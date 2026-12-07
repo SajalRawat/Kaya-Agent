@@ -13,6 +13,8 @@ from kaya_procurement.schemas import RunMetrics
 GROQ_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "llama-3.1-8b-instant": (0.05, 0.08),
     "llama-3.3-70b-versatile": (0.59, 0.79),
+    "openai/gpt-oss-20b": (0.075, 0.30),
+    "openai/gpt-oss-120b": (0.15, 0.60),
 }
 
 
@@ -41,9 +43,10 @@ class RunLogger:
             f.write(json.dumps(record) + "\n")
 
     @contextmanager
-    def track(self, model: str) -> Iterator[dict[str, float | int | str]]:
+    def track(self, model: str, provider: str = "groq") -> Iterator[dict[str, float | int | str]]:
         """Context manager to measure wall-clock latency_ms for a run."""
         state: dict[str, float | int | str] = {
+            "provider": provider,
             "model": model,
             "input_tokens": 0,
             "output_tokens": 0,

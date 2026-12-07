@@ -1,0 +1,56 @@
+{
+  "expected_review_status": "needs_human_review",
+  "max_confidence": 0.74,
+  "expected_summary": {
+    "complies": 1,
+    "deviates": 1,
+    "missing": 1,
+    "unclear": 1
+  },
+  "findings": [
+    {
+      "id": "REQ-001",
+      "category": "Electrical",
+      "status": "complies",
+      "summary": "Submittal matches 480Y/277V, 3-phase, 60 Hz system voltage.",
+      "confidence": 0.98,
+      "sources": [
+        {"document": "spec.md", "location": "Section 1 (L4)", "excerpt": "480Y/277V, 3-phase, 60 Hz"},
+        {"document": "submittal.md", "location": "Section 1 (L4)", "excerpt": "480Y/277V, 3-phase, 60 Hz"}
+      ]
+    },
+    {
+      "id": "REQ-002",
+      "category": "Electrical",
+      "status": "deviates",
+      "summary": "Submittal provides 50 kAIC interrupting rating, below the specified 65 kAIC.",
+      "confidence": 0.96,
+      "sources": [
+        {"document": "spec.md", "location": "Section 1 (L5)", "excerpt": "Interrupting Rating: 65 kAIC RMS symmetrical"},
+        {"document": "submittal.md", "location": "Section 1 (L5)", "excerpt": "Interrupting Rating: 50 kAIC RMS symmetrical"}
+      ]
+    },
+    {
+      "id": "REQ-003",
+      "category": "Maintenance",
+      "status": "missing",
+      "summary": "FLIR-compatible IR viewing windows are omitted; submittal lists only standard bolted rear covers.",
+      "confidence": 0.91,
+      "sources": [
+        {"document": "spec.md", "location": "Section 2 (L8)", "excerpt": "FLIR-compatible IR windows on all rear bus compartments"},
+        {"document": "submittal.md", "location": "Section 2 (L8)", "excerpt": "Standard bolted rear covers provided"}
+      ]
+    },
+    {
+      "id": "REQ-004",
+      "category": "Schedule",
+      "status": "unclear",
+      "summary": "Submittal states lead time is TBD after approved submittals instead of confirming 18 weeks ARO.",
+      "confidence": 0.60,
+      "sources": [
+        {"document": "spec.md", "location": "Section 2 (L9)", "excerpt": "Maximum 18 weeks ARO"},
+        {"document": "submittal.md", "location": "Section 2 (L9)", "excerpt": "Delivery Lead Time: TBD after approved submittals"}
+      ]
+    }
+  ]
+}

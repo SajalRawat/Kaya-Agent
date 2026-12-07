@@ -1,0 +1,56 @@
+{
+  "expected_review_status": "approved",
+  "min_confidence": 0.75,
+  "expected_summary": {
+    "complies": 2,
+    "deviates": 0,
+    "missing": 2,
+    "unclear": 0
+  },
+  "findings": [
+    {
+      "id": "REQ-001",
+      "category": "Core Ratings",
+      "status": "complies",
+      "summary": "Submittal provides 3000A drawout circuit breaker rated 65 kAIC.",
+      "confidence": 0.96,
+      "sources": [
+        {"document": "spec.md", "location": "Section 1 (L4)", "excerpt": "3000A drawout insulated-case circuit breaker, 65 kAIC"},
+        {"document": "submittal.md", "location": "Section 1 (L4)", "excerpt": "3000A drawout circuit breaker, 65 kAIC at 480V"}
+      ]
+    },
+    {
+      "id": "REQ-002",
+      "category": "Surge Protection",
+      "status": "complies",
+      "summary": "Submittal includes Type 1 SPD rated 200 kA per phase.",
+      "confidence": 0.97,
+      "sources": [
+        {"document": "spec.md", "location": "Section 1 (L5)", "excerpt": "Type 1 SPD, 200 kA per phase"},
+        {"document": "submittal.md", "location": "Section 1 (L5)", "excerpt": "Integral Type 1 SPD rated 200 kA per phase"}
+      ]
+    },
+    {
+      "id": "REQ-003",
+      "category": "Protection",
+      "status": "missing",
+      "summary": "Zone-Selective Interlocking (ZSI) and optical arc-flash relay are omitted from the submittal.",
+      "confidence": 0.92,
+      "sources": [
+        {"document": "spec.md", "location": "Section 2 (L8)", "excerpt": "Zone-Selective Interlocking (ZSI) and optical arc-flash relay required"},
+        {"document": "submittal.md", "location": "Section 2 (L7-L8)", "excerpt": "Dimensional drawings and single-line diagram attached."}
+      ]
+    },
+    {
+      "id": "REQ-004",
+      "category": "Certifications",
+      "status": "missing",
+      "summary": "IBC Seismic Design Category D shake-table certificate is omitted from the submittal.",
+      "confidence": 0.93,
+      "sources": [
+        {"document": "spec.md", "location": "Section 2 (L9)", "excerpt": "IBC Seismic Design Category D shake-table certificate required"},
+        {"document": "submittal.md", "location": "Section 2 (L7-L8)", "excerpt": "Dimensional drawings and single-line diagram attached."}
+      ]
+    }
+  ]
+}

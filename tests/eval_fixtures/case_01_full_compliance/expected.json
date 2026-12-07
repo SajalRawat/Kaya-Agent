@@ -1,0 +1,56 @@
+{
+  "expected_review_status": "approved",
+  "min_confidence": 0.75,
+  "expected_summary": {
+    "complies": 4,
+    "deviates": 0,
+    "missing": 0,
+    "unclear": 0
+  },
+  "findings": [
+    {
+      "id": "REQ-001",
+      "category": "Electrical Ratings",
+      "status": "complies",
+      "summary": "Submittal matches 480Y/277V, 3-phase, 4-wire, 60 Hz system voltage.",
+      "confidence": 0.98,
+      "sources": [
+        {"document": "spec.md", "location": "Section 1 (L4)", "excerpt": "480Y/277V, 3-phase, 4-wire, 60 Hz"},
+        {"document": "submittal.md", "location": "Section 1 (L4)", "excerpt": "480Y/277V, 3-phase, 4-wire, 60 Hz"}
+      ]
+    },
+    {
+      "id": "REQ-002",
+      "category": "Electrical Ratings",
+      "status": "complies",
+      "summary": "Submittal meets the 65 kAIC RMS symmetrical interrupting rating at 480V.",
+      "confidence": 0.97,
+      "sources": [
+        {"document": "spec.md", "location": "Section 1 (L5)", "excerpt": "65 kAIC RMS symmetrical at 480V"},
+        {"document": "submittal.md", "location": "Section 1 (L5)", "excerpt": "65 kAIC RMS symmetrical at 480V"}
+      ]
+    },
+    {
+      "id": "REQ-003",
+      "category": "Enclosure",
+      "status": "complies",
+      "summary": "Submittal provides NEMA 3R outdoor weatherproof enclosure with space heaters.",
+      "confidence": 0.96,
+      "sources": [
+        {"document": "spec.md", "location": "Section 2 (L8)", "excerpt": "NEMA 3R weatherproof outdoor enclosure with space heaters"},
+        {"document": "submittal.md", "location": "Section 2 (L8)", "excerpt": "NEMA 3R outdoor weatherproof steel enclosure with thermostatic space heaters"}
+      ]
+    },
+    {
+      "id": "REQ-004",
+      "category": "Busbar",
+      "status": "complies",
+      "summary": "Submittal provides 2000A continuous tin-plated copper main busbar.",
+      "confidence": 0.97,
+      "sources": [
+        {"document": "spec.md", "location": "Section 2 (L9)", "excerpt": "Tin-plated copper, 2000A continuous rating"},
+        {"document": "submittal.md", "location": "Section 2 (L9)", "excerpt": "2000A continuous, tin-plated copper busbar"}
+      ]
+    }
+  ]
+}

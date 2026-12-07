@@ -36,6 +36,7 @@ class Finding(BaseModel):
 class RunMetrics(BaseModel):
     """Per-run model, token, cost, and latency telemetry."""
 
+    provider: str = Field(default="groq", min_length=1)
     model: str = Field(..., min_length=1)
     input_tokens: int = Field(default=0, ge=0)
     output_tokens: int = Field(default=0, ge=0)
